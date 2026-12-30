@@ -114,3 +114,19 @@ def test_separate_surfaces_give_a_warning():
 def test_missing_file():
     with pytest.raises(FileNotFoundError, match="no_such_part.stl"):
         load_mesh("no_such_part.stl")
+
+
+def test_rounding_noise_between_triangles_is_not_a_hole(tmp_path):
+    # Nudge 5% of the stored coordinates by the smallest step a 32-bit STL can hold,
+    # so triangles that share a corner disagree slightly about where it is
+    clean = moved(cylinder(radius=12, height=130, sections=300), (24, 24, 69))
+    corners = clean.triangles.astype(np.float32)
+    nudge = np.random.default_rng(0).random(corners.shape) < 0.05
+    corners[nudge] = np.nextafter(corners[nudge], np.float32(1000))
+    path = tmp_path / "part.stl"
+    trimesh.Trimesh(**trimesh.triangles.to_kwargs(corners), process=False).export(path)
+
+    assert not trimesh.load_mesh(path).is_watertight  # the noise does matter
+    p = mesh_properties(load_mesh(path))
+    assert p.volume == pytest.approx(clean.volume / 1000, rel=1e-5)
+    np.testing.assert_allclose(p.cob, [24, 24, 69], atol=1e-3)

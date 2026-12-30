@@ -21,6 +21,7 @@ import numpy as np
 import trimesh
 
 _MM3_PER_CM3 = 1000.0
+_JOIN_TOLERANCE_MM = 1e-4  # far below print accuracy, but above STL rounding
 
 
 @dataclass(frozen=True)
@@ -44,15 +45,37 @@ def load_mesh(path: str | Path) -> trimesh.Trimesh:
     if len(mesh.faces) == 0:
         raise ValueError(f"{path.name} contains no triangles.")
 
-    # Slivers can collapse to a line when corners merge. They enclose nothing,
-    # but would make the watertight check fail.
-    a, b, c = mesh.faces.T
-    mesh.update_faces((a != b) & (b != c) & (c != a))
+    if not mesh.is_watertight:
+        mesh = _join_close_corners(mesh)
 
     check_closed(mesh, path.name)
     if mesh.volume < 0:  # every triangle faces inward, so flip them all
         mesh.invert()
     return mesh
+
+
+def _join_close_corners(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Join corners that are the same point apart from rounding in the STL.
+
+    STL coordinates are rounded, so triangles that share a corner can disagree
+    slightly about where it is. That looks like a hole but is not one.
+    """
+    # On each axis, sort the values and start a new group wherever the gap to the
+    # next value is bigger than the tolerance. Corners in the same X, Y and Z groups
+    # are the same point.
+    groups = np.empty(mesh.vertices.shape, dtype=int)
+    for axis, values in enumerate(mesh.vertices.T):
+        order = np.argsort(values)
+        gaps = np.diff(values[order]) > _JOIN_TOLERANCE_MM
+        groups[order, axis] = np.concatenate([[0], np.cumsum(gaps)])
+    _, first, new_index = np.unique(groups, axis=0, return_index=True, return_inverse=True)
+    faces = new_index.reshape(-1)[mesh.faces]
+
+    # Slivers can collapse to a line when corners join. They enclose nothing, but
+    # would make the watertight check fail.
+    a, b, c = faces.T
+    faces = faces[(a != b) & (b != c) & (c != a)]
+    return trimesh.Trimesh(mesh.vertices[first], faces, process=False)
 
 
 def check_closed(mesh: trimesh.Trimesh, name: str = "The mesh") -> None:
