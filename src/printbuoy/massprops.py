@@ -83,19 +83,28 @@ def gcode_mass_properties(
     bead is half a layer lower, so the COM is moved down by half the layer height
     if the slicer settings give one.
     """
-    part = gcode.part
-    masses = segment_masses(
-        part,
-        density=_per_segment(gcode, "filament_density", density),
-        diameter=_per_segment(gcode, "filament_diameter", diameter),
-    )
-    props = mass_properties(part, masses)
-    layer_height = config_number(gcode.config, "layer_height") or 0.0
+    props = mass_properties(gcode.part, part_masses(gcode, density, diameter))
     # Moving the whole part does not change its inertia about its own COM.
-    com = props.com - np.array([0.0, 0.0, layer_height / 2])
+    com = props.com - np.array([0.0, 0.0, half_layer(gcode)])
     return MassProperties(
         props.mass, com, props.inertia, props.principal_moments, props.principal_axes
     )
+
+
+def part_masses(
+    gcode: GCodeFile, density: float | None = None, diameter: float | None = None
+) -> np.ndarray:
+    """Mass in g of each segment of the part. Arguments as in gcode_mass_properties."""
+    return segment_masses(
+        gcode.part,
+        density=_per_segment(gcode, "filament_density", density),
+        diameter=_per_segment(gcode, "filament_diameter", diameter),
+    )
+
+
+def half_layer(gcode: GCodeFile) -> float:
+    """How far in mm the middle of a bead is below its G-code Z, 0 if not known."""
+    return (config_number(gcode.config, "layer_height") or 0.0) / 2
 
 
 def _per_segment(gcode: GCodeFile, key: str, override: float | None) -> np.ndarray:

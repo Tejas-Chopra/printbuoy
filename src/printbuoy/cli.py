@@ -9,13 +9,17 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from printbuoy.balance import Zones
 from printbuoy.buoyancy import FRESH_WATER
 from printbuoy.report import build_report
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command. Returns 0 if it worked and 1 if it did not."""
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.balance is None and (args.axis or args.zones):
+        parser.error("--axis and --zones only work together with --balance")
     try:
         report = build_report(
             args.gcode,
@@ -27,6 +31,9 @@ def main(argv: list[str] | None = None) -> int:
             infill=None if args.infill is None else args.infill / 100,
             plate=args.plate,
             turn=tuple(args.turn),
+            balance=args.balance,
+            axis=args.axis,
+            zones=args.zones and Zones(args.zones[0], args.zones[1] / 100, args.zones[2] / 100),
         )
         print(report.to_text())
         if args.json:
@@ -88,6 +95,28 @@ def _parser() -> argparse.ArgumentParser:
         metavar="PERCENT",
         help="sparse infill it was sliced with, e.g. 15 (default: from the slicer)",
     )
+    p.add_argument(
+        "--balance",
+        type=_number,
+        nargs="?",
+        const=0.0,
+        metavar="MM",
+        help="find two infills that make the part neutral with this COM to COB offset "
+        "(default: 0, no offset; above 0 puts the COB on the high side of the COM)",
+    )
+    p.add_argument(
+        "--axis",
+        choices=("x", "y", "z"),
+        help="direction to balance along (default: the longest side of the part)",
+    )
+    p.add_argument(
+        "--zones",
+        type=_positive,
+        nargs=3,
+        metavar=("CUT", "LOW", "HIGH"),
+        help="the two infills it was sliced with: the cut in mm, then the percent "
+        "below and above it",
+    )
     p.add_argument("--plate", type=int, metavar="N", help="plate to use, if there are several")
     p.add_argument(
         "--turn",
@@ -115,6 +144,16 @@ def _ends_with(suffix: str) -> Callable[[str], str]:
         return text
 
     return check
+
+
+def _number(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of mm")
+    return value
 
 
 def _positive(text: str) -> float:

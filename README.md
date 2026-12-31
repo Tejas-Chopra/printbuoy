@@ -11,6 +11,7 @@ works out:
 - mass, center of mass (COM) and inertia tensor, from every extrusion move
 - volume and center of buoyancy (COB), from the STL
 - net buoyancy, and the sparse infill that would make the part neutral
+- two infills that also put the COM where you want it, so the part stays level
 - a 3D view of the toolpaths, STL, COM, COB and inertia
 
 ![The 3D view of a torpedo, cut open to show the infill, with its COM and COB marked](docs/viewer.png)
@@ -85,6 +86,47 @@ changing. The torpedo above went from 77.7% to 79.0% on the second run.
 Then print it. "Too close to call" means that the net buoyancy is smaller than the normal
 difference between a slice and a real print, so only a water test can tell.
 
+### 4. Optional: level the part with two infills
+
+One infill only sets the mass. If the COM and COB are apart, the part still turns until the
+COB is straight above the COM. Using denser infill at one end moves the COM, so `--balance`
+finds two infills that make the part neutral **and** set the distance from COM to COB:
+
+    printbuoy part.gcode.3mf part.stl --balance
+    printbuoy part.gcode.3mf part.stl --balance 2
+
+The first aims for no offset. The second puts the COB 2 mm above the COM, measured along the
+part's longest side. Use `--balance -2` to put it 2 mm below. For the torpedo above, the
+second one gives:
+
+    Balance
+      Wanted             neutral, COM to COB 2 mm along Z
+      Cut at             40 mm above the bed
+      Infill below cut   89%
+      Infill above cut   67%
+      Expected net       -0.19 g
+      Expected offset    (0.00, 0.00, 2.01) mm
+
+Start from a slice with one infill everywhere. Then, in Bambu Studio:
+
+1. Set the sparse infill to the "below cut" number.
+2. Right-click the part and choose "Height range Modifier". Set the range from the cut to the
+   top of the part, and its sparse infill to the "above cut" number.
+3. Slice, export, and run the command that printbuoy printed, which looks like this:
+
+       printbuoy part.gcode.3mf part.stl --balance 2 --zones 40 89 67
+
+`--zones` tells printbuoy which two infills the new file has, so it can fine-tune them. The
+torpedo above ended at 91% and 67% on the second try, 0.03 g from neutral, with an offset of
+2.07 mm.
+
+If the part is printed lying down, the cut goes across X or Y instead, and the "low" end is
+the one with the smaller coordinate on the plate. Use a modifier box there, not a height
+range. `--axis z` picks a direction yourself.
+
+With no offset, nothing turns the part in the water, so it stays the way it was released. A
+part that should right itself needs its COB above its COM.
+
 ### Options
 
 | Option | Use it for |
@@ -93,6 +135,7 @@ difference between a slice and a real print, so only a water test can tell.
 | `--turn X Y Z` | A part that was turned in the slicer, in degrees |
 | `--plate N` | A sliced file with several plates |
 | `--density D` | Your own filament density, in g/cm^3 |
+| `--balance MM` | Two infills that also set the COM to COB offset |
 | `--json FILE` | Saving the results to a file |
 | `--view` | The 3D view |
 
@@ -128,6 +171,13 @@ same as in SolidWorks:
 | Pan | Ctrl + middle drag, or Shift + left drag |
 | Zoom | Wheel, or Shift + middle drag |
 
+Add `--balance` to also see where the two infills meet: a see-through sheet at the cut, with
+the suggested infill on each side of it and its height from the bottom.
+
+    printbuoy part.gcode.3mf part.stl --balance --view
+
+![A torpedo in the 3D view, with a see-through sheet where its two infills meet](docs/infill_split.png)
+
 `--gif FILE` and `--mp4 FILE` save a turning view.
 
 ## Optional: after printing
@@ -135,7 +185,7 @@ same as in SolidWorks:
 A real print can weigh a few percent more or less than its slice. The filament's true
 density differs a little from the slicer's setting, and so does the amount the printer
 pushes out. For a part that is close to neutral, that is enough to make it float when the
-slice said it would sink, or the other way around.
+slice said it would sink, or the other way around. `--balance` uses the corrected mass too.
 
 If you have already printed the part, weigh it dry, without brim or supports, and pass the
 weight in grams:

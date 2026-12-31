@@ -21,9 +21,10 @@ from pathlib import Path
 import numpy as np
 
 from printbuoy.align import Alignment, align_mesh
+from printbuoy.balance import BalancePlan, Zones, plan_balance
 from printbuoy.buoyancy import FRESH_WATER, Buoyancy, InfillSplit, buoyancy, split_infill
 from printbuoy.gcode import GCodeFile, load_gcode
-from printbuoy.massprops import MassProperties, gcode_mass_properties
+from printbuoy.massprops import MassProperties, gcode_mass_properties, part_masses
 from printbuoy.mesh import MeshProperties, load_mesh, mesh_properties
 
 # Rules of thumb for how far off the net buoyancy can be, as a fraction of the mass
@@ -53,6 +54,9 @@ class Report:
     split: InfillSplit | None  # None if the infill could not be separated
     neutral_infill: float | None  # fraction, None if no infill makes it neutral
     infill_problem: str  # why neutral_infill is None, otherwise empty
+    zones: Zones | None  # the two infills it was sliced with, if there are two
+    balance: BalancePlan | None  # None if not asked for, or if it cannot be done
+    balance_problem: str  # why balance is None, or empty if it was not asked for
     warnings: tuple[str, ...]
 
     @property
@@ -129,6 +133,8 @@ class Report:
             "Infill",
             *self._infill_lines(),
         ]
+        if self.balance or self.balance_problem:
+            lines += ["", "Balance", *self._balance_lines()]
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -167,6 +173,8 @@ class Report:
                 100 * self.neutral_infill if self.neutral_infill is not None else None
             ),
             "infill_problem": self.infill_problem or None,
+            "balance": self._balance_dict(),
+            "balance_problem": self.balance_problem or None,
         }
 
     def _verdict_text(self) -> str:
@@ -184,7 +192,55 @@ class Report:
             text += f", tilted about {self.tilt:.0f} degrees"
         return text
 
+    def _balance_dict(self) -> dict | None:
+        plan = self.balance
+        if plan is None:
+            return None
+        return {
+            "axis": "XYZ"[plan.axis],
+            "wanted_offset_mm": plan.wanted,
+            "cut_mm": plan.zones.cut,
+            "low_infill_percent": 100 * plan.zones.low,
+            "high_infill_percent": 100 * plan.zones.high,
+            "expected_mass_g": plan.mass,
+            "expected_net_buoyancy_g": plan.net,
+            "expected_com_to_cob_mm": plan.offset.tolist(),
+        }
+
+    def _balance_lines(self) -> list[str]:
+        plan = self.balance
+        if plan is None:
+            return [f"  {self.balance_problem}"]
+        axis, zones = "XYZ"[plan.axis], plan.zones
+        where = "above the bed" if axis == "Z" else f"from the low {axis} end"
+        command = f"--balance {plan.wanted:g} --zones {zones.cut:g} "
+        command += f"{100 * zones.low:.0f} {100 * zones.high:.0f}"
+        if axis != "XYZ"[int(np.argmax(self.shape.size))]:
+            command += f" --axis {axis.lower()}"
+        if self.measured:
+            command += f" --density {self.density:.4f}"
+        if zones == self.zones:
+            check = "This slice already has the closest whole percents."
+        else:
+            check = (
+                "To check that, re-slice with these and run this again. Keep --water or\n"
+                f"  --density if you used them, and add:\n    {command}"
+            )
+        return [
+            _row("Wanted", f"neutral, COM to COB {plan.wanted:g} mm along {axis}"),
+            _row("Cut at", f"{zones.cut:g} mm {where}"),
+            _row("Infill below cut", f"{zones.low:.0%}"),
+            _row("Infill above cut", f"{zones.high:.0%}"),
+            _row("Expected net", f"{plan.net:+.2f} g"),
+            _row("Expected offset", f"{_xyz(plan.offset)} mm"),
+            f"  {check}",
+        ]
+
     def _infill_lines(self) -> list[str]:
+        if self.zones:
+            zones = self.zones
+            text = f"{zones.low:.1%} below {zones.cut:g} mm, {zones.high:.1%} above"
+            return [_row("Sliced at", text)]
         if self.split is None:
             return [f"  {self.infill_problem}"]
         split = self.split
@@ -216,13 +272,27 @@ def build_report(
     infill: float | None = None,
     plate: int | None = None,
     turn: tuple[float, float, float] = (0, 0, 0),
+    balance: float | None = None,
+    axis: str | None = None,
+    zones: Zones | None = None,
 ) -> Report:
     """Read both files and work out everything.
 
     `density` and `diameter` override the slicer's filament settings.
     `measured_mass` is the dry weight in g of a print made from this exact G-code,
     without brim or supports. `infill` is a fraction. `turn` works as in align_mesh.
+
+    `balance` is a wanted COM to COB offset in mm. It asks for two infills that give
+    that offset along `axis` ("x", "y" or "z", or the part's longest side if None)
+    and make the part neutral. If the G-code already has two infills, pass them as
+    `zones`.
     """
+    if balance is None and (axis or zones):
+        raise ValueError("The axis and zones are only used to balance the part. Add balance too.")
+    if balance is not None and not math.isfinite(balance):
+        raise ValueError("The wanted offset must be a number of mm.")
+    if zones and not (zones.cut > 0 and 0 < zones.low <= 1 and 0 < zones.high <= 1):
+        raise ValueError("Zones need a cut above 0 mm and two infills above 0% and up to 100%.")
     if measured_mass is not None and not 0 < measured_mass < math.inf:
         raise ValueError("The measured mass must be a positive number of grams.")
 
@@ -242,7 +312,8 @@ def build_report(
 
     split, neutral_infill, infill_problem = None, None, ""
     try:
-        split = split_infill(gcode, density, diameter, infill)
+        if zones is None:  # with two infills, there is no single % to scale
+            split = split_infill(gcode, density, diameter, infill)
     except ValueError as error:  # e.g. a solid part; everything else still works
         infill_problem = str(error)
 
@@ -276,6 +347,24 @@ def build_report(
         except ValueError as error:
             infill_problem = str(error)
 
+    plan, balance_problem = None, ""
+    if balance is not None:
+        try:
+            if not (split or zones):
+                raise ValueError(infill_problem)
+            plan = plan_balance(
+                gcode,
+                part_masses(gcode, density, diameter) * (part.mass / sliced_mass),
+                shape.cob,
+                result.displaced,
+                alignment.mesh.bounds,
+                zones or split.infill,
+                axis="xyz".index(axis) if axis else int(np.argmax(shape.size)),
+                wanted=balance,
+            )
+        except ValueError as error:
+            balance_problem = str(error)
+
     return Report(
         gcode_name=Path(gcode_path).name,
         stl_name=Path(stl_path).name,
@@ -291,6 +380,9 @@ def build_report(
         split=split,
         neutral_infill=neutral_infill,
         infill_problem=infill_problem,
+        zones=zones,
+        balance=plan,
+        balance_problem=balance_problem,
         warnings=tuple(messages),
     )
 

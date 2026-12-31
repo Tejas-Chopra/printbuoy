@@ -30,7 +30,7 @@ from printbuoy.mesh import MeshProperties
 FRESH_WATER = 0.997  # g/cm^3 at 25 C; about 0.998 at 20 C, and 1.025 for sea water
 
 # The same feature and setting under the names used by Bambu/Orca, Prusa and Cura
-_INFILL_FEATURES = ("Sparse infill", "Internal infill", "FILL")
+INFILL_FEATURES = ("Sparse infill", "Internal infill", "FILL")
 _INFILL_SETTINGS = ("sparse_infill_density", "fill_density")
 
 
@@ -120,7 +120,7 @@ def split_infill(
     if not 0 < infill <= 1:
         raise ValueError("Infill must be a fraction above 0 and up to 1, e.g. 0.15 for 15%.")
 
-    is_infill = gcode.part.feature_mask(_INFILL_FEATURES)
+    is_infill = gcode.part.feature_mask(INFILL_FEATURES)
     if not is_infill.any():
         raise ValueError(
             "The G-code has no sparse infill, so there is nothing to scale. Slice it "

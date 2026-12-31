@@ -156,6 +156,61 @@ def test_hidden_features_stay_hidden_when_cutting(scene):
     assert visible(scene._cut_paths) == [False, False]
 
 
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+def test_infill_split_is_drawn_at_the_cut(files, axis):
+    # This block is 40 x 40 x 50 mm, with its low corner at (100, 100, 0)
+    report = build_report(*files, water=1, balance=3, axis="z")
+    index = "xyz".index(axis)
+    report = replace(report, balance=replace(report.balance, axis=index))
+    scene = Scene(report, off_screen=True)
+    try:
+        sheet = np.array(scene._actors["Infill split"][0].GetBounds()).reshape(3, 2)
+        cut = [100, 100, 0][index] + report.balance.zones.cut
+        np.testing.assert_allclose(sheet[index], cut)
+        for other in {0, 1, 2} - {index}:  # sticks out of the part on both sides
+            assert sheet[other][0] < [100, 100, 0][other]
+            assert sheet[other][1] > [140, 140, 50][other]
+        before = picture(scene)
+        scene.set_shown("Infill split", False)
+        assert np.abs(picture(scene) - before).max() > 50
+    finally:
+        scene.plotter.close()
+
+
+def test_infill_labels_stay_on_the_right(files):
+    scene = Scene(build_report(*files, water=1, balance=3), off_screen=True)
+    try:
+        renderer = scene.plotter.renderer
+        for _ in range(4):
+            picture(scene)
+            for anchor in scene._split_anchors:
+                renderer.SetWorldPoint(*anchor.points[0], 1)
+                renderer.WorldToDisplay()
+                assert renderer.GetDisplayPoint()[0] > 0.55 * scene.plotter.window_size[0]
+            scene.turn(90)
+    finally:
+        scene.plotter.close()
+
+
+def test_height_of_the_split(files):
+    report = build_report(*files, water=1, balance=3)
+    cut = report.balance.zones.cut
+    scene = Scene(report, off_screen=True)
+    try:
+        picture(scene)
+        lines = [a for a in scene._split_anchors if a.n_lines]
+        assert len(lines) == 1
+        np.testing.assert_allclose(lines[0].points[:, 2], [0, cut])  # from the bottom, up
+        texts = [str(a["text"][0]) for a in scene._split_anchors if "text" in a.array_names]
+        assert any(f"{cut:g} mm from the bottom" in text for text in texts)
+    finally:
+        scene.plotter.close()
+
+
+def test_no_infill_split_unless_balanced(scene):
+    assert "Infill split" not in scene._shown
+
+
 def test_all_toolpaths_at_once(scene):
     scene.set_shown("Outer wall", False)
     scene.toggle_toolpaths()  # some are still there, so hide them all

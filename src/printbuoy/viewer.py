@@ -11,6 +11,8 @@ What you see:
 - The inertia as an ellipsoid: a solid ellipsoid of this size, with the same mass,
   is exactly as hard to turn as the print. The three lines are its principal axes.
   It is symmetric about the COM, so it can stick out of the part. Hidden at first.
+- The infill split, if the part was balanced: a see-through sheet where the infill
+  changes, with the infill on each side of it and its height from the bottom.
 - The inertia tensor about the COM, in numbers, along the G-code X/Y/Z axes.
 
 Every item has a checkbox in the window that shows or hides it.
@@ -48,6 +50,7 @@ _COM_COLOR = "#d40000"
 _COB_COLOR = "#0047d6"
 _INERTIA_COLOR = "#303030"
 _STL_COLOR = "#8fa3b5"
+_SPLIT_COLOR = "#c2188f"
 
 _WINDOW = (1120, 832)  # multiples of 16, which mp4 files need
 _VIEW_ANGLE = 30  # degrees, top to bottom
@@ -67,6 +70,7 @@ _COB = "COB"
 _ARROW = "Arrow from COM to COB"
 _INERTIA = "Inertia ellipsoid"
 _TENSOR = "Inertia tensor"
+_SPLIT = "Infill split"
 _ALL_PATHS = "All toolpaths"
 
 # The list of items, in pixels from the bottom left corner of the window
@@ -119,11 +123,13 @@ class Scene:
         self._colors = {}  # item name -> color in the list
         self._shown = {}  # item name -> True or False
         self._boxes = {}  # item name -> its checkbox
+        self._split_anchors = []  # points that move to the sheet's corner on the right
 
         self._add_toolpaths()
         self._add_stl()
         self._add_overlay()
         self._add_labels()
+        self._add_split()
         self._colors[_TENSOR] = "black"
         self._shown = {name: name != _INERTIA for name in self._colors}
         self._add_results()
@@ -342,6 +348,17 @@ class Scene:
         self._overlay.GetActiveCamera().DeepCopy(self.plotter.camera)
         self._overlay.ResetCameraClippingRange()
 
+    def _move_split_labels(self, *_) -> None:
+        """Keep the infill labels and height on the right of the part, whichever way it is turned."""
+        camera = self.plotter.camera
+        right = np.cross(np.subtract(camera.focal_point, camera.position), camera.up)
+        corner = self._split_corners[np.argmax(self._split_corners @ right)]
+        for anchor in self._split_anchors:
+            if not np.allclose(anchor.points[0, :2], corner[:2]):
+                points = np.array(anchor.points)
+                points[:, :2] = corner[:2]  # keep the height
+                anchor.points = points
+
     def _add_labels(self) -> None:
         """Write COM and COB next to their dots."""
         # They go to opposite sides, so they stay readable if the dots overlap
@@ -361,6 +378,84 @@ class Scene:
                 justification_vertical="bottom" if above else "top",
             )
             self._actors[name].append(label)
+
+    def _add_split(self) -> None:
+        """Show the suggested place to change the infill, if the part was balanced."""
+        plan = self.report.balance
+        if plan is None:
+            return
+        low, high = self.report.alignment.mesh.bounds
+        axis, zones = plan.axis, plan.zones
+        others = [i for i in range(3) if i != axis]
+
+        # A rectangle that sticks out a little on all sides of the part
+        margin = 0.15 * (high - low)[others].min()
+        corners = np.empty((4, 3))
+        corners[:, axis] = low[axis] + zones.cut
+        corners[:, others[0]] = np.array([low, high, high, low])[:, others[0]]
+        corners[:, others[0]] += margin * np.array([-1, 1, 1, -1])
+        corners[:, others[1]] = np.array([low, low, high, high])[:, others[1]]
+        corners[:, others[1]] += margin * np.array([-1, -1, 1, 1])
+        sheet = self.plotter.add_mesh(
+            pv.PolyData(corners, faces=[4, 0, 1, 2, 3]),
+            color=_SPLIT_COLOR,
+            opacity=0.3,
+            lighting=False,
+            reset_camera=False,
+            render=False,
+        )
+        edge = line_mesh(corners, np.roll(corners, -1, axis=0))
+        self._actors[_SPLIT] = [sheet, self._add_on_top(edge, _SPLIT_COLOR, line_width=2)]
+        self._colors[_SPLIT] = _SPLIT_COLOR
+
+        if axis == 2:  # next to the sheet; _move_split_labels keeps them on the right
+            self._split_corners = corners
+            self.plotter.renderer.AddObserver("StartEvent", self._move_split_labels)
+            down = np.array([0, 0, zones.cut])
+            labels = [
+                (f"{zones.high:.0%} infill above", corners[0], "left", "bottom"),
+                (f"{zones.low:.0%} infill below", corners[0], "left", "top"),
+                (f"{zones.cut:g} mm from the bottom", corners[0] - down / 2, "left", "center"),
+            ]
+            # A dimension line from the bottom of the part up to the sheet
+            line = line_mesh(corners[:1] - down, corners[:1])
+            self._split_anchors.append(line)
+            self._actors[_SPLIT].append(self._add_on_top(line, _SPLIT_COLOR, line_width=2))
+            ends = pv.PolyData(np.array([corners[0] - down, corners[0]]))
+            self._split_anchors.append(ends)
+            dots = self._add_on_top(ends, _SPLIT_COLOR, style="points", point_size=7)
+            self._actors[_SPLIT].append(dots)
+        else:  # over one side and under the other, so that they never overlap
+            top = corners[corners[:, 2] == corners[:, 2].max()].mean(axis=0)
+            under = corners[corners[:, 2] == corners[:, 2].min()].mean(axis=0)
+            step = np.eye(3)[axis] / 2
+            labels = [
+                (f"{zones.high:.0%} infill", top + step * (high - top), "center", "bottom"),
+                (
+                    f"{zones.low:.0%} infill, first {zones.cut:g} mm",
+                    under + step * (low - under),
+                    "center",
+                    "top",
+                ),
+            ]
+        for text, point, across, up in labels:
+            anchor = pv.PolyData(point.reshape(1, 3))
+            anchor["text"] = [f"  {text}  "]
+            self._split_anchors.append(anchor)
+            label = self.plotter.add_point_labels(
+                anchor,
+                "text",
+                text_color=_SPLIT_COLOR,
+                font_size=16,
+                shape=None,
+                show_points=False,
+                always_visible=True,
+                reset_camera=False,
+                render=False,
+                justification_horizontal=across,
+                justification_vertical=up,
+            )
+            self._actors[_SPLIT].append(label)
 
     def _add_results(self) -> None:
         b = self.report.buoyancy
