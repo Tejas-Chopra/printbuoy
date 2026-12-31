@@ -1,0 +1,39 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux, Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      # The viewer tests draw in 3D, so they need a screen. Xvfb is a pretend one.
+      - run: sudo apt-get update && sudo apt-get install -y xvfb libgl1 libxrender1
+      - run: python -m pip install -e ".[dev]"
+      - run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m pytest
+
+  windows:
+    name: Windows, without the 3D viewer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -e ".[dev]"
+      # GitHub's Windows machines have no graphics card for the viewer tests
+      - run: python -m pytest --ignore=tests/test_viewer.py

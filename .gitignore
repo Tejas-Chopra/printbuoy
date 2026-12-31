@@ -4,6 +4,7 @@ __pycache__/
 outputs/
 *.gif
 *.mp4
+!docs/*.gif
 parts/
 tests/fixtures/*
 !tests/fixtures/.gitkeep
