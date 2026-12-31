@@ -7,7 +7,7 @@ name = "printbuoy"
 version = "0.1.0"
 description = "COM, COB, inertia and neutral-buoyancy infill from G-code + STL"
 requires-python = ">=3.10"
-dependencies = ["numpy", "trimesh", "pyvista"]
+dependencies = ["numpy", "trimesh", "pyvista", "imageio", "imageio-ffmpeg"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]

@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from printbuoy.buoyancy import FRESH_WATER
@@ -32,7 +33,18 @@ def main(argv: list[str] | None = None) -> int:
             text = json.dumps(report.to_dict(), indent=2, allow_nan=False)
             Path(args.json).write_text(text + "\n", encoding="utf-8")
             print(f"\nSaved {args.json}")
-    except (OSError, ValueError) as error:  # a problem with the files or settings
+        if args.gif or args.mp4 or args.view:
+            # Loaded only when needed, because the 3D library takes a while to start
+            from printbuoy.viewer import save_movie, show
+
+            for path in filter(None, (args.gif, args.mp4)):
+                print(f"\nMaking {path}, this can take a minute...")
+                save_movie(report, path)
+                print(f"Saved {path}")
+            if args.view:
+                print("\nOpening the 3D view. Close its window to finish.")
+                show(report)
+    except (ImportError, OSError, ValueError) as error:  # a problem with the files or settings
         print(f"printbuoy: error: {error}", file=sys.stderr)
         return 1
     return 0
@@ -86,7 +98,23 @@ def _parser() -> argparse.ArgumentParser:
         help="turn the STL by these degrees, if the part was turned in the slicer",
     )
     p.add_argument("--json", metavar="FILE", help="also save the results to this file")
+    p.add_argument("--view", action="store_true", help="show the print, COM and COB in 3D")
+    p.add_argument(
+        "--gif", type=_ends_with(".gif"), metavar="FILE", help="save a turning 3D view as a .gif"
+    )
+    p.add_argument(
+        "--mp4", type=_ends_with(".mp4"), metavar="FILE", help="save a turning 3D view as an .mp4"
+    )
     return p
+
+
+def _ends_with(suffix: str) -> Callable[[str], str]:
+    def check(text: str) -> str:
+        if not text.endswith(suffix):
+            raise argparse.ArgumentTypeError(f"{text!r} does not end in {suffix}")
+        return text
+
+    return check
 
 
 def _positive(text: str) -> float:

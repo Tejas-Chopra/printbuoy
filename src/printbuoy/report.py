@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import math
 import warnings
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from printbuoy.align import Alignment, align_mesh
 from printbuoy.buoyancy import FRESH_WATER, Buoyancy, InfillSplit, buoyancy, split_infill
-from printbuoy.gcode import load_gcode
+from printbuoy.gcode import GCodeFile, load_gcode
 from printbuoy.massprops import MassProperties, gcode_mass_properties
 from printbuoy.mesh import MeshProperties, load_mesh, mesh_properties
 
@@ -41,6 +41,7 @@ class Report:
 
     gcode_name: str
     stl_name: str
+    gcode: GCodeFile = field(repr=False)  # the toolpaths, for the 3D viewer
     part: MassProperties  # scaled to the measured mass, if there is one
     shape: MeshProperties
     alignment: Alignment
@@ -278,6 +279,7 @@ def build_report(
     return Report(
         gcode_name=Path(gcode_path).name,
         stl_name=Path(stl_path).name,
+        gcode=gcode,
         part=part,
         shape=shape,
         alignment=alignment,
